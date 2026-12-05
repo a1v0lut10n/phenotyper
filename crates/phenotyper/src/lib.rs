@@ -119,12 +119,8 @@ fn compile_one(
     let mut warnings = Vec::new();
 
     // Parse — auto-detect .md vs .pht by file extension
-    let is_md = file_name.ends_with(".md");
-    let ast = if is_md {
-        parser::parse_md(source, file_name)?
-    } else {
-        parser::parse_pht(source, file_name)?
-    };
+    let text = parser::Source::of(source, file_name)?;
+    let ast = text.parse(file_name)?;
 
     // Symbol resolution (imports first, then collection and resolution)
     let (table, sym_diags) = symbol::build_with_imports(&ast, file_name, available);
@@ -254,12 +250,8 @@ impl CompileSet<'_> {
             .map_err(|e| vec![Diagnostic::error(&file_str, format!("cannot read: {e}"))])?;
 
         // Parse once to learn the namespace and its `uses`.
-        let is_md = file_str.ends_with(".md");
-        let ast = if is_md {
-            parser::parse_md(&source, &file_str)?
-        } else {
-            parser::parse_pht(&source, &file_str)?
-        };
+        let text = parser::Source::of(&source, &file_str)?;
+        let ast = text.parse(&file_str)?;
         let ns = ast.ns.path.join("/");
 
         if let Some(expected) = expected_ns {
@@ -288,7 +280,6 @@ impl CompileSet<'_> {
             .ns
             .uses
             .iter()
-            .flatten()
             .map(|u| u.path.join("/"))
             .filter(|dep| *dep != ns)
             .collect();

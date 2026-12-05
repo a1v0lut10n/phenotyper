@@ -8,16 +8,8 @@ use std::process::Command;
 
 /// Get the path to the compiled `phenotyper` binary.
 fn phenotyper_bin() -> std::path::PathBuf {
-    // cargo test builds binaries into target/debug
-    let mut path = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_path_buf();
-    path.push("phenotyper");
-    path
+    // Cargo builds the binary for an integration test and says where.
+    std::path::PathBuf::from(env!("CARGO_BIN_EXE_phenotyper"))
 }
 
 /// Get the path to a test fixture.

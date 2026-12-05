@@ -2,7 +2,7 @@
 //! Pass 2: Reference resolution — resolve type and field references in the AST.
 
 use crate::diagnostic::Diagnostic;
-use crate::parser::phenotyper_actions as ast;
+use crate::parser::{Phenotype, ast};
 
 use super::{PrimitiveType, ResolvedSymbol, Symbol, SymbolTable, TypeId};
 
@@ -17,14 +17,10 @@ pub fn resolve_references(
     file: &str,
     diags: &mut Vec<Diagnostic>,
 ) {
-    if let Some(ref decls) = file_ast.ns.decls {
-        for decl in decls {
-            if let ast::TopLevelDecl::TypeDef(td) = decl {
-                resolve_type_def(td, table, file, diags);
-            }
-            if let ast::TopLevelDecl::TypeDecl(td) = decl {
-                resolve_type_decl(td, table, file, diags);
-            }
+    for decl in &file_ast.ns.decls {
+        match decl {
+            ast::TopLevelDecl::TypeDef(td) => resolve_type_def(td.phenotype(), table, file, diags),
+            ast::TopLevelDecl::TypeDecl(td) => resolve_type_decl(td, table, file, diags),
         }
     }
 }
@@ -36,19 +32,14 @@ fn resolve_type_decl(
     file: &str,
     diags: &mut Vec<Diagnostic>,
 ) {
-    if let ast::TypeDeclBody::Alias(alias) = &decl.body {
-        resolve_type_expr(&alias.alias, &decl.name, table, file, diags);
+    if let ast::TypeDeclBody::Alias { alias, .. } = &decl.body {
+        resolve_type_expr(alias, decl.name, table, file, diags);
     }
 }
 
 /// Resolve references within a phenotype definition.
-fn resolve_type_def(
-    def: &ast::TypeDef,
-    table: &SymbolTable,
-    file: &str,
-    diags: &mut Vec<Diagnostic>,
-) {
-    let type_name = &def.name;
+fn resolve_type_def(def: Phenotype, table: &SymbolTable, file: &str, diags: &mut Vec<Diagnostic>) {
+    let type_name = def.name;
 
     // Find the TypeId for this definition (to resolve field refs)
     let type_id = match table.resolve(type_name) {
@@ -56,17 +47,19 @@ fn resolve_type_def(
         _ => None,
     };
 
-    for item in &def.items {
+    for item in def.items {
         match item {
-            ast::BodyItem::Field(f) => {
-                resolve_type_expr(&f.field.type_expr, type_name, table, file, diags);
+            ast::BodyItem::Field { type_expr, .. } => {
+                resolve_type_expr(type_expr, type_name, table, file, diags);
             }
-            ast::BodyItem::Render(r) => {
-                resolve_render_expr(&r.render, type_name, type_id, table, file, diags);
+            ast::BodyItem::Render { render, .. } => {
+                resolve_render_expr(render, type_name, type_id, table, file, diags);
             }
-            ast::BodyItem::NestedType(nt) | ast::BodyItem::NestedTypePlural(nt) => {
+            ast::BodyItem::NestedType { .. } | ast::BodyItem::NestedTypePlural { .. } => {
                 // Recursively resolve references in nested phenotype
-                resolve_type_def(&nt.nested, table, file, diags);
+                if let Some(nested) = item.nested() {
+                    resolve_type_def(nested, table, file, diags);
+                }
             }
         }
     }
@@ -81,14 +74,14 @@ fn resolve_type_expr(
     diags: &mut Vec<Diagnostic>,
 ) {
     match expr {
-        ast::TypeExpr::Simple(simple) => {
-            resolve_type_name(&simple.name, context_type, table, file, diags);
+        ast::TypeExpr::Simple { name, .. } => {
+            resolve_type_name(name, context_type, table, file, diags);
         }
-        ast::TypeExpr::Cardinalized(card) => {
-            resolve_type_name(&card.base, context_type, table, file, diags);
+        ast::TypeExpr::Cardinalized { base, .. } => {
+            resolve_type_name(base, context_type, table, file, diags);
         }
-        ast::TypeExpr::Union(union) => {
-            for member in &union.members {
+        ast::TypeExpr::Union { members, .. } => {
+            for member in members {
                 resolve_type_name(member, context_type, table, file, diags);
             }
         }
@@ -114,7 +107,7 @@ fn resolve_type_name(
         | ast::TypeName::Time
         | ast::TypeName::DateTime => {}
 
-        ast::TypeName::UserDefined(ud) => match table.resolve_any(&ud.name) {
+        ast::TypeName::UserDefined { name, .. } => match table.resolve_any(name) {
             Some(ResolvedSymbol::Local(_) | ResolvedSymbol::Imported(_)) => {}
             Some(ResolvedSymbol::Ambiguous(namespaces)) => {
                 diags.push(super::error(
@@ -122,7 +115,7 @@ fn resolve_type_name(
                     format!(
                         "ambiguous type `{}` referenced in `{context_type}`: imported from {} \
                          (REQ-LANG-003) — declare it in one namespace, or drop the other `uses`",
-                        ud.name,
+                        name,
                         namespaces.join(" and ")
                     ),
                 ));
@@ -130,7 +123,7 @@ fn resolve_type_name(
             None => {
                 diags.push(super::error(
                     file,
-                    format!("unknown type `{}` referenced in `{context_type}`", ud.name),
+                    format!("unknown type `{name}` referenced in `{context_type}`"),
                 ));
             }
         },
@@ -147,44 +140,46 @@ fn resolve_render_expr(
     diags: &mut Vec<Diagnostic>,
 ) {
     match expr {
-        ast::RenderExpr::FieldRef(fr) => {
+        ast::RenderExpr::FieldRef { ref_path, .. } => {
             // Multi-segment paths like @(Parent/field) reference parent fields;
             // they're validated during IR lowering, not here.
-            if fr.ref_path.segments.len() == 1 {
-                if let Some(field_name) = fr.ref_path.segments.last() {
+            if ref_path.segments.len() == 1 {
+                if let Some(field_name) = ref_path.segments.last() {
                     check_field_ref(field_name, type_name, type_id, table, file, diags);
                 }
             }
         }
-        ast::RenderExpr::Directive(d) => {
+        ast::RenderExpr::Directive { suffix, .. } => {
             // Resolve field references in directive arguments
-            resolve_directive_suffix(&d.suffix, type_name, type_id, table, file, diags);
+            resolve_directive_suffix(suffix, type_name, type_id, table, file, diags);
         }
-        ast::RenderExpr::BareDirective(_) => {
+        ast::RenderExpr::BareDirective { .. } => {
             // Bare directives like @eol have no references to resolve
         }
-        ast::RenderExpr::StringLit(_) => {
+        ast::RenderExpr::StringLit { .. } => {
             // String literals have no references
         }
-        ast::RenderExpr::ConditionalRef(cr) => {
+        ast::RenderExpr::ConditionalRef {
+            ref_path, block, ..
+        } => {
             // Multi-segment paths skip check (parent-scoped)
-            if cr.ref_path.segments.len() == 1 {
-                if let Some(field_name) = cr.ref_path.segments.last() {
+            if ref_path.segments.len() == 1 {
+                if let Some(field_name) = ref_path.segments.last() {
                     check_field_ref(field_name, type_name, type_id, table, file, diags);
                 }
             }
             // Resolve refs in optional block body
-            if let Some(ref block) = cr.block {
+            if let Some(block) = block {
                 for item in &block.items {
                     resolve_render_expr(item, type_name, type_id, table, file, diags);
                 }
             }
         }
-        ast::RenderExpr::ConditionalDirective(cd) => {
+        ast::RenderExpr::ConditionalDirective { suffix, block, .. } => {
             // Resolve field references in directive arguments
-            resolve_directive_suffix(&cd.suffix, type_name, type_id, table, file, diags);
+            resolve_directive_suffix(suffix, type_name, type_id, table, file, diags);
             // Resolve refs in optional block body
-            if let Some(ref block) = cd.block {
+            if let Some(block) = block {
                 for item in &block.items {
                     resolve_render_expr(item, type_name, type_id, table, file, diags);
                 }
@@ -203,20 +198,20 @@ fn resolve_directive_suffix(
     diags: &mut Vec<Diagnostic>,
 ) {
     match suffix {
-        ast::DirectiveSuffix::WithArgs(wa) => {
-            for arg in &wa.args {
-                if let ast::Argument::IdentArg(id_arg) = arg {
-                    check_field_ref(&id_arg.val, type_name, type_id, table, file, diags);
+        ast::DirectiveSuffix::WithArgs { args, block, .. } => {
+            for arg in args {
+                if let ast::Argument::IdentArg { val, .. } = arg {
+                    check_field_ref(val, type_name, type_id, table, file, diags);
                 }
             }
-            if let Some(ref block) = wa.block {
+            if let Some(block) = block {
                 for item in &block.items {
                     resolve_render_expr(item, type_name, type_id, table, file, diags);
                 }
             }
         }
-        ast::DirectiveSuffix::EmptyParen(ep) => {
-            if let Some(ref block) = ep.block {
+        ast::DirectiveSuffix::EmptyParen { block, .. } => {
+            if let Some(block) = block {
                 for item in &block.items {
                     resolve_render_expr(item, type_name, type_id, table, file, diags);
                 }
@@ -244,7 +239,7 @@ fn check_field_ref(
     }
 }
 
-/// Convert a Rustemo AST `TypeName` to our `PrimitiveType`, if it is one.
+/// Convert an AST `TypeName` to our `PrimitiveType`, if it is one.
 #[allow(dead_code)]
 pub fn as_primitive(name: &ast::TypeName) -> Option<PrimitiveType> {
     match name {
@@ -255,6 +250,6 @@ pub fn as_primitive(name: &ast::TypeName) -> Option<PrimitiveType> {
         ast::TypeName::Date => Some(PrimitiveType::Date),
         ast::TypeName::Time => Some(PrimitiveType::Time),
         ast::TypeName::DateTime => Some(PrimitiveType::DateTime),
-        ast::TypeName::UserDefined(_) => None,
+        ast::TypeName::UserDefined { .. } => None,
     }
 }

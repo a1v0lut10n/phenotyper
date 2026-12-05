@@ -219,7 +219,7 @@ pub fn volatile_type_set(module: &PhenotypeModule) -> HashSet<TypeId> {
 ///
 /// Returns the `PhenotypeModule` and any diagnostics from the lowering pass.
 pub fn lower(
-    ast: &crate::parser::phenotyper_actions::File,
+    ast: &crate::parser::ast::File,
     table: &crate::symbol::SymbolTable,
     file: &str,
 ) -> (PhenotypeModule, Vec<Diagnostic>) {
