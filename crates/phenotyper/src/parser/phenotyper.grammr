@@ -6,7 +6,8 @@
 // grammr (crates.io/crates/grammr) generates the parser and the types
 // of the syntax tree from it when the crate is built (build.rs).
 //
-// The grammar is LR(1): the build fails on a conflict. Its last
+// The grammar is LR(1): the build fails on a conflict (ADR-0001 has
+// the two kinds that grammr's defaults settle instead). Its last
 // section, `constraints`, holds what the design says of the grammar
 // as checks, in claimr's language; they run at every build too.
 //

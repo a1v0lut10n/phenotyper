@@ -23,7 +23,9 @@ fn main() {
         Err(error) => fail(grammar, &error.to_string()),
     };
     // An LR parser: the grammar has no conflicts. A change that gives it
-    // one fails the build here, with the conflict, and so does one that
+    // one fails the build here, with the conflict (but for a shift or a
+    // non-empty reduction against an empty one, which grammr prefers
+    // without saying: see ADR-0001), and so does one that
     // breaks a check of the grammar's `constraints` section.
     let parser = match grammr::generate::generate(&text) {
         Ok(parser) => parser,
