@@ -26,7 +26,7 @@ Or, once published:
 
 ```toml
 [build-dependencies]
-phenotyper = "0.2"
+phenotyper = "0.5"
 ```
 
 ### 2. Create a `build.rs`
