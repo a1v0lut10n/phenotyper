@@ -1,19 +1,27 @@
+// SPDX-License-Identifier: Apache-2.0
+//
 // Phenotyper v2 Grammar
 // ====================
-// GLR grammar for the Phenotyper structural artifact definition language.
-// Parsed by Rustemo (rustemo.rs) — generates parser + default AST types.
+// The grammar of the Phenotyper structural artifact definition language.
+// grammr (crates.io/crates/grammr) generates the parser and the types
+// of the syntax tree from it when the crate is built (build.rs).
+//
+// The grammar is LR(1): the build fails on a conflict (ADR-0001 has
+// the two kinds that grammr's defaults settle instead). Its last
+// section, `constraints`, holds what the design says of the grammar
+// as checks, in claimr's language; they run at every build too.
 //
 // v2 changes from v1:
 // - Namespace syntax: 'namespace path;' → 'path:' ... '.'
-// - GLR mode: resolves Ident ':' ambiguity (namespace vs phenotype)
 // - Removed 'namespace' keyword
 
 // ---------------------------------------------------------------------------
 // Top-level structure
 // ---------------------------------------------------------------------------
 
-// GLR: the parser forks on 'Ident :' — NamespaceScope terminates with '.',
-// TypeDef terminates with ';'. The wrong branch is pruned structurally.
+// A file is one namespace scope, so the first `Ident ':'` opens the
+// namespace and every later one a phenotype: one token decides, and no
+// parse forks. NamespaceScope terminates with '.', TypeDef with ';'.
 File: ns=NamespaceScope;
 
 NamespaceScope: path=NamespacePath ':' uses=UsesDecl* decls=TopLevelDecl* '.';
@@ -49,6 +57,10 @@ PluralClause: 'plural' plural_name=Ident;
 // ---------------------------------------------------------------------------
 // Body items (fields and render expressions)
 // ---------------------------------------------------------------------------
+
+// A nested phenotype is spelt out here, not written as `TypeDef`: after
+// `Ident` a parser would have to decide on ':' between the empty plural
+// clause of a TypeDef and the ':' of a field, with one token of lookahead.
 
 BodyItem: name=Ident plural_clause=PluralClause ':' items=BodyItem+[Comma] ';' {NestedTypePlural}
         | name=Ident ':' items=BodyItem+[Comma] ';' {NestedType}
@@ -184,3 +196,35 @@ BlockCommentClose: '*/';
 WS: /\s+/;
 CommentLine: /\/\/.*/;
 NotComment: /((\*[^\/])|[^\s*\/]|\/[^\*])+/;
+
+// ---------------------------------------------------------------------------
+// Constraints: what the design says of this grammar, checked at every build
+// ---------------------------------------------------------------------------
+
+constraints
+
+member(X, <X> . _).
+member(X, <_> . T) :- member(X, T).
+
+% No terminal is left over: one that no production uses is a keyword
+% the language has lost and still reserves.
+used(T) :- rhs(_, L), member(T, L).
+unused(T) :- terminal(T), \+ used(T).
+?- \+ unused(_).
+
+% Some terminals belong to one rule.
+%
+% `.` closes a namespace scope and `;` everything else: it is what
+% tells `csv: .` from `csv: ... ;` (spec 1.4, 1.5).
+only_in(Dot, NamespaceScope).
+% The names of the primitive types are type names and nothing else
+% (DEC-007).
+only_in(K, TypeName) :-
+    member(K, <KwString, KwInt64, KwReal64, KwBool, KwDate, KwTime, KwDatetime>).
+% The words of an annotation mean something in an annotation only
+% (PHT-0028): elsewhere they are names like any other.
+only_in(K, Annotation) :-
+    member(K, <Volatile, Segment, Elastic, Drop, Priority, Truncate, Marker>).
+
+stray(T, P) :- only_in(T, R), rhs(P, L), member(T, L), \+ production(P, R).
+?- \+ stray(_, _).

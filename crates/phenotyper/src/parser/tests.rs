@@ -3,6 +3,12 @@
 
 use super::*;
 
+/// Parse the `pht` blocks of a markdown text, for the tests that only
+/// ask whether it parses.
+fn parse_md(markdown: &str, file: &str) -> Result<(), Vec<Diagnostic>> {
+    Source::md(markdown, file)?.parse(file).map(|_| ())
+}
+
 #[test]
 fn parse_namespace_only() {
     let source = "test/ns: .";
@@ -509,4 +515,57 @@ fn parse_empty_input() {
     let result = parse_pht(source, "test.pht");
     // Empty input should fail (missing namespace scope)
     assert!(result.is_err());
+}
+
+// --- the tree and the diagnostics (PHT-0030) ---
+
+#[test]
+fn the_tree_borrows_names_from_the_source() {
+    let source = "a/b:\nuses c/d;\ntype Color: [Red, Green];\nRow plural Rows:\n  name: required string,\n  Cell: v: optional int64*, @(v)?;,\n  @(name)\n;\n.";
+    let file = parse_pht(source, "test.pht").expect("parses");
+    assert_eq!(file.ns.path, ["a", "b"]);
+    assert_eq!(file.ns.uses[0].path, ["c", "d"]);
+    assert_eq!(file.ns.decls.len(), 2);
+    let ast::TopLevelDecl::TypeDef(row) = &file.ns.decls[1] else {
+        panic!("a phenotype: {:?}", file.ns.decls[1]);
+    };
+    let row = row.phenotype();
+    assert_eq!((row.name, row.plural_name), ("Row", Some("Rows")));
+    assert_eq!(row.items.len(), 3);
+    let cell = row.items[1].nested().expect("a nested phenotype");
+    assert_eq!(
+        (cell.name, cell.plural_name, cell.items.len()),
+        ("Cell", None, 2)
+    );
+    assert!(row.items[0].nested().is_none());
+}
+
+#[test]
+fn a_syntax_error_has_its_line_and_column() {
+    let source = "test/format:\nRecord:\n    name: 42,\n;\n.";
+    let diags = parse_pht(source, "test.pht").expect_err("a number is no type");
+    assert_eq!(diags.len(), 1);
+    assert_eq!((diags[0].line, diags[0].col), (3, 11));
+    assert_eq!(diags[0].summary, "syntax error: unexpected `42`");
+    assert_eq!(
+        diags[0].explanation.as_deref(),
+        Some("expected a name, a string, `required`, `optional` or `@`")
+    );
+}
+
+#[test]
+fn a_source_that_ends_too_early_says_so() {
+    let diags = parse_pht("test/format:\n", "test.pht").expect_err("no `.`");
+    assert_eq!((diags[0].line, diags[0].col), (2, 1));
+    assert_eq!(
+        diags[0].summary,
+        "syntax error: unexpected the end of the source"
+    );
+}
+
+#[test]
+fn a_syntax_error_in_markdown_has_the_line_of_the_markdown_file() {
+    let md = "# Title\n\nProse.\n\n```pht\ntest/format:\nRecord:\n    name: 42\n;\n```\n";
+    let diags = parse_md(md, "example.md").expect_err("a number is no type");
+    assert_eq!((diags[0].line, diags[0].col), (8, 11));
 }

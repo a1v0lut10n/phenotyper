@@ -19,9 +19,6 @@ readme = "README.md"
 authors = ["Hans Van Wesenbeeck <hvw@aivolution.ch>"]
 
 [workspace.dependencies]
-# Parser runtime
-rustemo = { version = "0.9.1", features = ["glr"] }
-
 # Error handling
 thiserror = "2"
 

@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use crate::diagnostic::Diagnostic;
-use crate::parser::phenotyper_actions as ast;
+use crate::parser::{Phenotype, ast};
 
 use super::{
     AliasId, AliasInfo, EnumId, EnumInfo, FieldId, FieldInfo, ImportResolution, Requiredness,
@@ -28,15 +28,13 @@ pub fn collect_symbols(
     diags: &mut Vec<Diagnostic>,
 ) {
     // Process top-level declarations
-    if let Some(ref decls) = file_ast.ns.decls {
-        for decl in decls {
-            match decl {
-                ast::TopLevelDecl::TypeDecl(td) => {
-                    collect_type_decl(td, file, diags, table);
-                }
-                ast::TopLevelDecl::TypeDef(td) => {
-                    collect_type_def(td, file, diags, table);
-                }
+    for decl in &file_ast.ns.decls {
+        match decl {
+            ast::TopLevelDecl::TypeDecl(td) => {
+                collect_type_decl(td, file, diags, table);
+            }
+            ast::TopLevelDecl::TypeDef(td) => {
+                collect_type_def(td.phenotype(), file, diags, table);
             }
         }
     }
@@ -71,10 +69,10 @@ fn collect_type_decl(
     diags: &mut Vec<Diagnostic>,
     table: &mut SymbolTable,
 ) {
-    let name = &decl.name;
+    let name = decl.name;
 
     match &decl.body {
-        ast::TypeDeclBody::Alias(_alias) => {
+        ast::TypeDeclBody::Alias { .. } => {
             let alias_id = AliasId(table.aliases.len());
 
             if table.names.contains_key(name) {
@@ -85,11 +83,13 @@ fn collect_type_decl(
             warn_if_shadows(table, name, file, diags);
             table.aliases.push(AliasInfo {
                 id: alias_id,
-                name: name.clone(),
+                name: name.to_string(),
             });
-            table.names.insert(name.clone(), Symbol::Alias(alias_id));
+            table
+                .names
+                .insert(name.to_string(), Symbol::Alias(alias_id));
         }
-        ast::TypeDeclBody::Enum(enum_decl) => {
+        ast::TypeDeclBody::Enum { members, .. } => {
             let enum_id = EnumId(table.enums.len());
 
             if table.names.contains_key(name) {
@@ -98,7 +98,7 @@ fn collect_type_decl(
             }
 
             // Collect enum members and check for duplicates
-            let members = flatten_enum_members(&enum_decl.members);
+            let members = flatten_enum_members(members);
             let mut seen_members = HashMap::new();
             for member in &members {
                 if let Some(_prev) = seen_members.insert(member.clone(), ()) {
@@ -112,22 +112,22 @@ fn collect_type_decl(
             warn_if_shadows(table, name, file, diags);
             table.enums.push(EnumInfo {
                 id: enum_id,
-                name: name.clone(),
+                name: name.to_string(),
                 members,
             });
-            table.names.insert(name.clone(), Symbol::Enum(enum_id));
+            table.names.insert(name.to_string(), Symbol::Enum(enum_id));
         }
     }
 }
 
 /// Collect a phenotype (type definition) declaration.
 fn collect_type_def(
-    def: &ast::TypeDef,
+    def: Phenotype,
     file: &str,
     diags: &mut Vec<Diagnostic>,
     table: &mut SymbolTable,
 ) {
-    let singular = &def.name;
+    let singular = def.name;
     let type_id = TypeId(table.types.len());
 
     // Check singular name collision
@@ -140,10 +140,10 @@ fn collect_type_def(
     }
 
     // Extract plural name
-    let plural = def.plural_clause.as_ref().map(|pc| pc.plural_name.clone());
+    let plural = def.plural_name;
 
     // Check plural name collision
-    if let Some(ref plural_name) = plural {
+    if let Some(plural_name) = plural {
         if table.names.contains_key(plural_name) {
             diags.push(super::error(
                 file,
@@ -168,9 +168,9 @@ fn collect_type_def(
     let mut field_names: HashMap<String, ()> = HashMap::new();
     let mut field_id_counter = 0usize;
 
-    for item in &def.items {
-        if let ast::BodyItem::Field(f) = item {
-            let field_name = &f.field.name;
+    for item in def.items {
+        if let ast::BodyItem::Field { name, req, .. } = item {
+            let field_name = *name;
 
             if field_names.contains_key(field_name) {
                 diags.push(super::error(
@@ -180,17 +180,17 @@ fn collect_type_def(
                 continue;
             }
 
-            let req = match f.field.req {
+            let req = match req {
                 ast::Requiredness::Req => Requiredness::Required,
                 ast::Requiredness::Opt => Requiredness::Optional,
             };
 
             fields.push(FieldInfo {
                 id: FieldId(field_id_counter),
-                name: field_name.clone(),
+                name: field_name.to_string(),
                 requiredness: req,
             });
-            field_names.insert(field_name.clone(), ());
+            field_names.insert(field_name.to_string(), ());
             field_id_counter += 1;
         }
     }
@@ -199,27 +199,25 @@ fn collect_type_def(
     warn_if_shadows(table, singular, file, diags);
     table.types.push(TypeInfo {
         id: type_id,
-        singular_name: singular.clone(),
-        plural_name: plural.clone(),
+        singular_name: singular.to_string(),
+        plural_name: plural.map(str::to_string),
         fields,
     });
     table
         .names
-        .insert(singular.clone(), Symbol::Phenotype(type_id));
+        .insert(singular.to_string(), Symbol::Phenotype(type_id));
 
     // Register the plural companion name
     if let Some(plural_name) = plural {
-        warn_if_shadows(table, &plural_name, file, diags);
+        warn_if_shadows(table, plural_name, file, diags);
         table
             .names
-            .insert(plural_name, Symbol::PluralCompanion { type_id });
+            .insert(plural_name.to_string(), Symbol::PluralCompanion { type_id });
     }
 
     // Recursively collect nested phenotype definitions
-    for item in &def.items {
-        if let ast::BodyItem::NestedType(nt) | ast::BodyItem::NestedTypePlural(nt) = item {
-            collect_type_def(&nt.nested, file, diags, table);
-        }
+    for nested in def.items.iter().filter_map(ast::BodyItem::nested) {
+        collect_type_def(nested, file, diags, table);
     }
 }
 
@@ -232,12 +230,12 @@ fn flatten_enum_members(members: &ast::EnumMembers) -> Vec<String> {
 
 fn flatten_enum_members_inner(members: &ast::EnumMembers, out: &mut Vec<String>) {
     match members {
-        ast::EnumMembers::Cons(cons) => {
-            out.push(cons.first.clone());
-            flatten_enum_members_inner(&cons.rest, out);
+        ast::EnumMembers::Cons { first, rest, .. } => {
+            out.push(first.to_string());
+            flatten_enum_members_inner(rest, out);
         }
-        ast::EnumMembers::Single(single) => {
-            out.push(single.last.clone());
+        ast::EnumMembers::Single { last, .. } => {
+            out.push(last.to_string());
         }
     }
 }

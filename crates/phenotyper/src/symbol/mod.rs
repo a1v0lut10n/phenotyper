@@ -23,7 +23,7 @@ mod tests;
 use std::collections::HashMap;
 
 use crate::diagnostic::{Diagnostic, Severity};
-use crate::parser::phenotyper_actions as ast;
+use crate::parser::ast;
 
 // ─── Identifiers ────────────────────────────────────────────────────────────
 
@@ -281,7 +281,7 @@ pub fn build_with_imports(
     let mut diags = Vec::new();
 
     let mut table = SymbolTable {
-        namespace: ast.ns.path.clone(),
+        namespace: ast.ns.path.iter().map(|s| s.to_string()).collect(),
         types: Vec::new(),
         enums: Vec::new(),
         aliases: Vec::new(),
@@ -312,9 +312,7 @@ fn populate_imports(
     available: &[NamespaceExports],
     diags: &mut Vec<Diagnostic>,
 ) {
-    let Some(ref uses) = ast.ns.uses else {
-        return;
-    };
+    let uses = &ast.ns.uses;
     let own_ns = table.namespace.join("/");
     let mut seen: Vec<String> = Vec::new();
 
